@@ -70,6 +70,8 @@ def fetch_projects():
 
 
 def tg_send(text):
+    if len(text) > 4000:
+        text = text[:3990] + "…"
     if not TOKEN or not CHAT:
         log("[未配置 TG：TG_BOT_TOKEN 或 TG_CHAT_ID 为空，环境变量要在同一个终端窗口里设]\n" + text)
         return False
@@ -126,6 +128,77 @@ def fmt(p, head):
     return "\n".join(lines)
 
 
+def fetch_config(p):
+    base = p.get("api_base")
+    if not base:
+        return {}
+    try:
+        req = urllib.request.Request(SITE + base + "/config", headers={"User-Agent": UA})
+        with _tg_opener.open(req, timeout=15) as r:
+            d = json.loads(r.read().decode())
+        return d if isinstance(d, dict) else {}
+    except Exception as ex:
+        log("读 config 失败", p.get("id"), repr(ex))
+        return {}
+
+
+def fmt_new(p, c):
+    e = lambda x: html.escape(str(x))
+    lv = p.get("live") or {}
+    g = lambda k, d=None: c.get(k, lv.get(k, d))
+    caps = c.get("ui_caps") or {}
+    gp = c.get("genesis_pool") or {}
+    L = ["<b>🆕 aiwalletlumao 新项目上线</b>",
+         f"<b>项目：{e(p.get('name'))}</b>（{e(p.get('id'))}）  状态：{e(p.get('status'))}  开始：{e(p.get('started',''))}"]
+    # CA
+    ca = []
+    if c.get("token_contract"): ca.append(f"代币CA：<code>{e(c['token_contract'])}</code>")
+    if c.get("sale_contract"): ca.append(f"铸造合约：<code>{e(c['sale_contract'])}</code>")
+    if c.get("required_ref_addr"): ca.append(f"指定邀请人：<code>{e(c['required_ref_addr'])}</code>")
+    if ca: L += ["", "<b>【CA】</b>"] + ca
+    # 内盘详情
+    L += ["", "<b>【内盘详情】</b>", e(p.get("desc") or "（无）")]
+    d = []
+    if g("pool_bnb") is not None: d.append(f"池子：{g('pool_bnb')} BNB")
+    if caps.get("pool_bps"): d.append(f"进底池：{caps['pool_bps']/100:g}%")
+    if c.get("sell_tax_bps") is not None: d.append(f"卖税：{c['sell_tax_bps']/100:g}%")
+    if g("supply_progress") is not None: d.append(f"进度：{g('supply_progress')*100:.2f}%")
+    if g("total_minted") is not None: d.append(f"已铸：{g('total_minted')} 份")
+    if g("supply_sold_out"): d.append("已售罄")
+    if g("sale_opened") is not None: d.append("已开池" if g("sale_opened") else "未开池")
+    if g("paused") or c.get("sale_paused"): d.append("接单暂停")
+    if d: L.append(" | ".join(d))
+    # 份额
+    sh = []
+    if caps.get("post_open_max_shares"): sh.append(f"每号返现份额：{caps['post_open_max_shares']} 份")
+    if c.get("max_batch"): sh.append(f"单笔最多：{c['max_batch']} 份")
+    if g("mint_cost10_bnb") is not None: sh.append(f"10份成本：{g('mint_cost10_bnb')} BNB" + (f"（约 {c['mint_cost10_usdt']} U）" if c.get('mint_cost10_usdt') else ""))
+    if g("est_sell10_bnb") is not None: sh.append(f"10份预估可卖：{g('est_sell10_bnb')} BNB")
+    if g("est_loss10_pct") is not None: sh.append(f"10份预估磨损：{g('est_loss10_pct')}%")
+    if sh: L += ["", "<b>【份额】</b>"] + sh
+    # 返佣
+    fy = []
+    if g("unit_usdt") is not None:
+        u = g("unit_usdt")
+        fy.append(f"单份返现：{u} U（10份 ≈ {round(u*10,2)} U）")
+    if c.get("max_single_usdt"): fy.append(f"单号返现上限：{c['max_single_usdt']} U")
+    if g("tier"): fy.append(f"当前档位：{g('tier')}" + (f"，下一档 {g('next_tier')} 还差 {g('next_tier_remain')} 人，单份 {g('next_tier_unit_usdt')} U" if g('next_tier') else ""))
+    if g("net_gain_usdt") is not None: fy.append(f"预估单号净赚：{g('net_gain_usdt')} U")
+    if fy: L += ["", "<b>【返佣】</b>"] + fy
+    # 包赔
+    bp = []
+    if caps.get("genesis_loss_subsidy_usdt"): bp.append(f"内盘亏损兜底池：{caps['genesis_loss_subsidy_usdt']} U（开池后按链上净亏损核补）")
+    if gp.get("enabled"):
+        bp.append(f"内盘补贴：+{gp.get('per_genesis_usdt')} U/份，共 {gp.get('pool_cap_usdt')} U，限 {gp.get('genesis_count')} 名额")
+        if gp.get("cap_per_genesis_usdt"): bp.append(f"股东分红池：外盘按 {"/".join(str(x)+"%" for x in (gp.get('cut_tiers_pct') or []))} 注入，单号封顶 {gp.get('cap_per_genesis_usdt')} U")
+    L += ["", "<b>【包赔】</b>"] + (bp or ["接口未列包赔，以上方内盘详情为准"])
+    # 链接
+    L += ["", f"官网：{e(p.get('site',''))}"]
+    if c.get("required_ref_url"): L.append(f"邀请链接：{e(c['required_ref_url'])}")
+    L.append(f"返现页：{SITE}/#{e(p.get('id'))}")
+    return "\n".join(L)
+
+
 def snap(p):
     lv = p.get("live") or {}
     return {"name": p.get("name"), "status": p.get("status"), "paused": lv.get("paused"),
@@ -146,18 +219,11 @@ def save_state(s):
 
 
 def diff(old, projects):
+    """只推新增项目"""
     msgs = []
     for p in projects:
-        pid = str(p.get("id"))
-        cur = snap(p)
-        prev = old.get(pid)
-        if prev is None:
-            msgs.append(fmt(p, "🆕 aiwalletlumao 新项目上线"))
-            continue
-        if prev.get("status") != cur["status"]:
-            msgs.append(fmt(p, f"🔄 状态变化 {prev.get('status')} → {cur['status']}"))
-        elif prev.get("paused") != cur["paused"] and cur["paused"] is not None:
-            msgs.append(fmt(p, "⏸ 已暂停" if cur["paused"] else "▶️ 已恢复"))
+        if str(p.get("id")) not in old:
+            msgs.append(fmt_new(p, fetch_config(p)))
     return msgs
 
 
