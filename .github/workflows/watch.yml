@@ -1,4 +1,3 @@
-
 name: lumao-watch
 on:
   schedule:
@@ -6,23 +5,38 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write
+concurrency:
+  group: lumao-watch
+  cancel-in-progress: false
 jobs:
   watch:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: check
+      - name: watch (每 60 秒查一次，跑约 5 小时 40 分)
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           PROXY: ""
-        run: python lumao_watch.py --once
-      - name: save state
         run: |
           git config user.name bot
           git config user.email bot@users.noreply.github.com
-          git add state.json
-          git diff --cached --quiet || git commit -m "state" && git push || true
+          end=$((SECONDS + 340*60))
+          while [ $SECONDS -lt $end ]; do
+            python lumao_watch.py --once || echo "check failed, retry next round"
+            git add state.json
+            if ! git diff --cached --quiet; then
+              git commit -m "state" -q && (git push -q || (git pull --rebase -q && git push -q)) || true
+            fi
+            sleep 60
+          done
+      - name: relay (自己接力下一轮)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watch.yml --ref main -R ${{ github.repository }} || true
